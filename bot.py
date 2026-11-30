@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import logging
+import random
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -87,10 +88,52 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
     except discord.HTTPException:
         log.exception("Could not send slash-command error response")
 
+async def run_bot_with_login_retry():
+    """Retry temporary Discord/Cloudflare login blocks without crashing Render."""
+    delay = 300  # Begin with a 5-minute wait.
+
+    while True:
+        try:
+            await bot.start(TOKEN)
+            return  # The bot was intentionally closed.
+        except discord.HTTPException as exc:
+            if exc.status != 429:
+                raise
+            body = str(getattr(exc, "text", "") or exc)
+            log.error(
+                "Discord login was rate-limited (HTTP 429; possibly Cloudflare "
+                "Error 1015). Keeping Render alive; retrying in %.0f seconds. "
+                "Response: %s",
+                delay,
+                body[:500].replace("\n", " "),
+            )
+        except (asyncio.TimeoutError, OSError) as exc:
+            log.exception(
+                "Temporary network error during startup: %s. Retrying in %.0f seconds.",
+                exc,
+                delay,
+            )
+
+        await asyncio.sleep(delay + random.uniform(0, min(60, delay * 0.15)))
+        delay = min(delay * 2, 3600)  # Maximum one-hour interval.
+
+
+async def async_main():
+    if not TOKEN:
+        raise RuntimeError("DISCORD_TOKEN is missing. Add it to Render Environment.")
+    try:
+        await run_bot_with_login_retry()
+    finally:
+        await bot.close()
+
+
 def main():
-    if not TOKEN: raise RuntimeError("DISCORD_TOKEN is missing. Add it to .env.")
+    if not TOKEN:
+        raise RuntimeError("DISCORD_TOKEN is missing. Add it to Render Environment.")
+    # Start the health endpoint once; keep it running during login retries.
     keep_alive()
-    bot.run(TOKEN)
+    asyncio.run(async_main())
+
 
 if __name__ == "__main__":
     main()
